@@ -1,0 +1,12 @@
+{
+  "domain": "fskintra",
+  "name": "ForældreIntra",
+  "version": "0.1.0",
+  "config_flow": true,
+  "documentation": "https://github.com/svalgaard/fskintra",
+  "issue_tracker": "https://github.com/svalgaard/fskintra/issues",
+  "codeowners": [],
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "requirements": ["mechanize==0.4.10", "beautifulsoup4>=4.12.0", "lxml>=5.0.0"]
+}

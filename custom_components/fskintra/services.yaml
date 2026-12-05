@@ -1,0 +1,3 @@
+clear_messages:
+  name: Ryd gemte beskeder
+  description: Sletter alle lokalt gemte ForældreIntra-beskeder.

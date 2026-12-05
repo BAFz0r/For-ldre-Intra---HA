@@ -1,0 +1,5 @@
+{
+  "title": "ForældreIntra",
+  "config": {"step": {"user": {"title": "Forbind til ForældreIntra", "description": "Indtast samme oplysninger som i det oprindelige fskintra-program.", "data": {"hostname": "Skolens værtsnavn", "username": "Brugernavn", "password": "Adgangskode", "login_type": "Login-type"}, "data_description": {"hostname": "Eksempel: skolen.m.skoleintra.dk uden https://", "login_type": "Vælg uni for UNI-Login eller alm for almindeligt login."}}}, "error": {"cannot_connect": "Kunne ikke oprette forbindelse.", "invalid_auth": "Login blev afvist."}, "abort": {"already_configured": "Denne konto er allerede opsat."}},
+  "options": {"step": {"init": {"title": "Indstillinger", "data": {"scan_interval": "Opdateringsinterval i minutter", "retention_days": "Gem beskeder i antal dage"}}}}
+}

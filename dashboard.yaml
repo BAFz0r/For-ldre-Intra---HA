@@ -1,0 +1,17 @@
+type: vertical-stack
+cards:
+  - type: entities
+    title: ForældreIntra
+    entities:
+      - entity: sensor.foraeldreintra_status
+      - entity: sensor.foraeldreintra_gemte_beskeder
+      - entity: sensor.foraeldreintra_seneste_besked
+  - type: markdown
+    title: Seneste besked
+    content: >-
+      {% set e = 'sensor.foraeldreintra_seneste_besked' %}
+      **{{ states(e) }}**
+
+      {% if state_attr(e, 'sender') %}Fra: {{ state_attr(e, 'sender') }}{% endif %}
+
+      {{ state_attr(e, 'html') or 'Der er endnu ingen gemte beskeder.' }}

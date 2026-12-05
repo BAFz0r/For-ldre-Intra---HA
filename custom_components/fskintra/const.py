@@ -1,0 +1,9 @@
+DOMAIN = "fskintra"
+PLATFORMS = ["sensor"]
+CONF_LOGIN_TYPE = "login_type"
+CONF_RETENTION_DAYS = "retention_days"
+CONF_SCAN_INTERVAL = "scan_interval"
+DEFAULT_RETENTION_DAYS = 365
+DEFAULT_SCAN_INTERVAL = 30
+STORE_VERSION = 1
+STORE_KEY = "fskintra.messages"
