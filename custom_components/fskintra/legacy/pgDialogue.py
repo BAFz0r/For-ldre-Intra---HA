@@ -1,258 +1,235 @@
 # -*- coding: utf-8 -*-
+"""Read ForældreIntra messages without modifying their read status."""
 
 import collections
 import json
 import re
+from urllib.parse import urlencode
 
-from . import config
-from . import sbs4
-from . import schildren
-from . import semail
-from . import surllib
+from . import config, sbs4, schildren, semail, surllib
 
-SECTION = 'msg'
+SECTION = "msg"
 
 
-def msgFromJson(cname, jsn, threadId=''):
-    """Convert a conversation JSON object without assuming optional fields."""
+def msgFromJson(cname, jsn, threadId=""):
     if not isinstance(jsn, dict):
-        config.clog(cname, 'Beskeddata var ikke et JSON-objekt', -1)
+        config.clog(cname, "Beskeddata er ikke et JSON-objekt", -1)
         return None
-    html = (jsn.get('BaseText') or '') + (jsn.get('PreviousMessagesText') or '')
+
+    html = str(jsn.get("BaseText") or "") + str(jsn.get("PreviousMessagesText") or "")
     msg = semail.Message(cname, SECTION, html)
-    msg.setTitle(str(jsn.get('Subject') or 'Besked uden emne'))
-    date_text = jsn.get('SentReceivedDateText')
+    msg.setTitle(str(jsn.get("Subject") or "Besked uden emne"))
+
+    date_text = jsn.get("SentReceivedDateText")
     if date_text:
         try:
             msg.setDateTime(str(date_text))
-        except (ValueError, AssertionError):
-            msg.mp['date_string'] = str(date_text)
-    sender = jsn.get('SenderName')
+        except (ValueError, TypeError, AssertionError):
+            msg.mp["date_string"] = str(date_text)
+
+    sender = jsn.get("SenderName")
     if sender:
         msg.setSender(str(sender))
-    recipients = jsn.get('Recipients') or []
-    names = []
+
+    recipients = jsn.get("Recipients") or []
     groups = recipients.values() if isinstance(recipients, dict) else [recipients]
+    names = []
     for group in groups:
         if not isinstance(group, list):
             continue
         for recipient in group:
-            name = recipient.get('Name') if isinstance(recipient, dict) else str(recipient)
+            name = recipient.get("Name") if isinstance(recipient, dict) else recipient
             if name:
-                names.append(name)
+                names.append(str(name))
     if names:
-        msg.setRecipient(', '.join(names))
-    message_id = str(jsn.get('Id') or '')
-    if message_id:
+        msg.setRecipient(", ".join(names))
+
+    message_id = jsn.get("Id")
+    if message_id is not None:
+        message_id = str(message_id)
         msg.setMessageID((str(threadId), message_id) if threadId else message_id)
+
+    msg.mp["source_data"] = {
+        "message_id": message_id,
+        "thread_id": str(threadId),
+        "additional_link": jsn.get("AdditionalLinkUrl"),
+        "attachments": jsn.get("AttachmentsLinks") or [],
+        "read_status": jsn.get("IsRead"),
+    }
     return msg
 
 
 def parseTrayMessage(cname, bs, mid, sender):
-    '''Parse single message (old message view)'''
-    jsn = {}
-    jsn['Id'] = int(mid)
-    jsn['SenderName'] = sender
-    jsn['AdditionalLinkUrl'] = ''
-    jsn['Subject'] = sbs4.find1orFail(bs, 'div.sk-message-subject-text', True)
-    jsn['SentReceivedDateText'] = sbs4.find1orFail(
-        bs, 'div.sk-message-send-date', True)
-    jsn['BaseText'] = sbs4.contents2html(sbs4.find1orFail(
-        bs, 'div.sk-message-text'))
+    subject = bs.select_one("div.sk-message-subject-text")
+    date = bs.select_one("div.sk-message-send-date")
+    body = bs.select_one("div.sk-message-text")
+    previous = bs.select("div.sk-message-text + a + div")
+    attachments = [
+        {"HrefAttributeValue": a.get("href"), "Text": a.get_text(strip=True)}
+        for a in bs.select("div.sk-attachments-list a[href]")
+    ]
+    recipient_element = bs.select_one(
+        ".sk-message-title-rows-container div.sk-message-senderrecipient-name"
+    ) or bs.select_one("div.sk-message-senderrecipient-name")
+    recipients = []
+    if recipient_element:
+        from bs4 import BeautifulSoup
+        recipient_copy = BeautifulSoup(str(recipient_element), "html.parser")
+        for element in recipient_copy.select("span, a.sk-message-show-more-link"):
+            element.extract()
+        recipients = [
+            value.strip()
+            for value in re.split(r"\s*(?:,| og )\s*", recipient_copy.get_text(" ", strip=True))
+            if value.strip()
+        ]
 
-    # Maybe we also have "Reply/Forward text"
-    div = bs.select('div.sk-message-text + a + div')
-    jsn['PreviousMessagesText'] = sbs4.contents2html(div[0]) if div else ''
-
-    # Do we have any attachments?
-    jsn['AttachmentsLinks'] = []
-    for a in bs.select('div.sk-attachments-list a'):
-        jsn['AttachmentsLinks'].append({
-            'HrefAttributeValue': a['href'],
-            'Text': a.text.strip()
-        })
-
-    # Find list of recipients
-    s = 'div.sk-message-senderrecipient-name'
-    if bs.select('.sk-message-title-rows-container ' + s):
-        rec = sbs4.find1orFail(bs, '.sk-message-title-rows-container ' + s)
-    else:
-        rec = sbs4.find1orFail(bs, s)
-    rec.span.extract()  # remove 'Til:'
-    more = rec.find('a', 'sk-message-show-more-link')
-    if more:
-        more.extract()  # remove Vis ... mere
-    jsn['Recipients'] = re.split(r'\s*(?:,| og )\s*', rec.text.strip())
-
-    return msgFromJson(cname, jsn)
+    return msgFromJson(cname, {
+        "Id": int(mid),
+        "SenderName": sender,
+        "Subject": subject.get_text(strip=True) if subject else "Besked uden emne",
+        "SentReceivedDateText": date.get_text(strip=True) if date else "",
+        "BaseText": sbs4.contents2html(body) if body else "",
+        "PreviousMessagesText": sbs4.contents2html(previous[0]) if previous else "",
+        "AttachmentsLinks": attachments,
+        "Recipients": recipients,
+    })
 
 
 def parseTrayMessages(cname, bs):
-    '''Look for new messages in a message tray (old message view)'''
-    msgs = []
-
-    for div in bs.select('.sk-message-list-item'):
-        link = div.find('a', href=True)
+    messages = []
+    for div in bs.select(".sk-message-list-item"):
+        link = div.find("a", href=True)
         if link is None:
             continue
-        url = link['href']
-
-        mid = re.findall('(?<=/message/)[0-9]+', url)
-        assert(len(mid) == 1 and mid[0])
-        mid = mid[0]
-
-        sender = div.find('li', 'sk-message-senderrecipient-name').text.strip()
-        m = re.match(r'^([^(]*) \(.*\)$', sender)
-        if m:
-            sender = m.group(1)
-
-        # We could also get the title
-        title = div.find('div', 'sk-message-title').text.strip()
-
+        url = link["href"]
+        ids = re.findall(r"(?<=/message/)[0-9]+", url)
+        if not ids:
+            config.clog(cname, "Beskedlink uden ID", -1)
+            continue
+        mid = ids[0]
         if semail.hasSentMessage(tp=SECTION, mid=mid):
             continue
-
-        config.clog(cname, 'Henter ny besked: %s - %s' % (sender, title), 2)
-        bs = surllib.skoleGetURL(url, True)
-
-        msg = parseTrayMessage(cname, bs, mid, sender)
-        msgs.append(msg)
-
-    return msgs
-
-
-def markMessageAsRead(cname, mid, isRead=True):
-    assert(type(mid) in [str, str])
-    isRead = 'true' if isRead else 'false'
-    url = schildren.getChildURL(cname, '/messages/UpdateMessagesReadState')
-    data = {'selectionState[MessageIds][]': mid, 'isRead': isRead}
-    config.clog(cname, 'Markerer besked #%s som læst' % mid, 3)
-    surllib.skoleGetURL(url, noCache=True, postData=data)
+        sender_element = div.find("li", class_="sk-message-senderrecipient-name")
+        sender = sender_element.get_text(strip=True) if sender_element else "Ukendt afsender"
+        sender_match = re.match(r"^([^(]*)\s*\(.*\)$", sender)
+        if sender_match:
+            sender = sender_match.group(1).strip()
+        try:
+            detail = surllib.skoleGetURL(url, asSoup=True)
+            message = parseTrayMessage(cname, detail, mid, sender)
+            if message is not None:
+                messages.append(message)
+        except Exception as error:
+            config.clog(cname, "Kunne ikke hente besked %s: %s" % (mid, error), -1)
+    return messages
 
 
 def parseMessages(cname, bs):
-    '''Look for new messages in each conversation'''
-    # Look for a div with a very long attribute with json
-    main = bs.find('div', 'sk-l-content-wrapper')
-    conversations = None
-    for d in main.findAll('div'):
-        for a in d.attrs:
-            if 'message' not in a.lower() or len(d[a]) < 100:
-                continue
-            try:
-                jsn = json.loads(d[a])
-                if type(jsn) == dict:
-                    conversations = jsn.get('Conversations')
-                    break
-            except ValueError:
-                continue
-
-    if not conversations:
-        config.clog(cname, 'Ingen beskeder fundet?!?', -1)
+    main = bs.find("div", class_="sk-l-content-wrapper")
+    if main is None:
+        config.clog(cname, "Beskedcontainer mangler", -1)
         return []
 
-    emsgs = []
-    for i, c in enumerate(conversations[::1]):
-        tid = c.get('ThreadId')
-        lmid = str(c.get('LatestMessageId'))
-        if not tid:
-            # ThreadId can be empty if this is a msg to all students
-            tid = ''
-        if not lmid:
-            config.clog(cname, 'Noget galt i tråd #%d %r %r'
-                        % (i, tid, lmid), -1)
-            continue
-
-        if semail.hasSentMessage(tp=SECTION, mid=(tid, lmid)):
-            continue
-
-        # This last messages has not been seen - load the entire conversation
-        if tid:
-            suffix = (
-                '/messages/conversations/loadmessagesforselectedconversation' +
-                '?threadId=' + tid +
-                '&takeFromRootMessageId=' + lmid +
-                '&takeToMessageId=0' +
-                '&searchRequest=')
-        else:
-            suffix = (
-                '/messages/conversations/getmessageforthreadlessconversation' +
-                '?messageId=' + lmid)
-        curl = schildren.getChildURL(cname, suffix)
-        data = surllib.skoleGetURL(curl, asSoup=False, noCache=True,
-                                   addTimeSuffix=True)
-
-        try:
-            jsn = json.loads(data)
-        except ValueError:
-            config.clog(cname, 'Kan ikke indlæse besked-listen i tråd %d %r %r'
-                        % (i, tid, lmid), -1)
-            continue
-
-        msgs = jsn if tid else [jsn]
-
-        if not isinstance(msgs, list):
-            config.clog(cname, 'Beskedlisten havde et ukendt JSON-format', -1)
-            continue
-        for jsn in msgs[::-1]:
-            mid = str(jsn.get('Id'))
-            if semail.hasSentMessage(tp=SECTION, mid=(tid, mid)):
+    conversations = None
+    for div in main.find_all("div"):
+        for key, value in div.attrs.items():
+            if "message" not in key.lower():
                 continue
+            if isinstance(value, list):
+                value = " ".join(str(part) for part in value)
+            if not isinstance(value, str) or len(value) < 100:
+                continue
+            try:
+                payload = json.loads(value)
+            except (ValueError, TypeError):
+                continue
+            if isinstance(payload, dict) and "Conversations" in payload:
+                conversations = payload["Conversations"]
+                break
+        if conversations is not None:
+            break
 
-            # Generate new messages with this content
-            parsed = msgFromJson(cname, jsn, tid)
-            if parsed is not None:
-                emsgs.append(parsed)
+    if not isinstance(conversations, list):
+        config.clog(cname, "Samtaledata mangler eller har ukendt format", -1)
+        return []
 
-    return emsgs
+    messages = []
+    for conversation in conversations:
+        if not isinstance(conversation, dict):
+            continue
+        thread_id = str(conversation.get("ThreadId") or "")
+        latest_id = conversation.get("LatestMessageId")
+        if latest_id is None:
+            continue
+        latest_id = str(latest_id)
+
+        if thread_id:
+            path = "/messages/conversations/loadmessagesforselectedconversation?" + urlencode({
+                "threadId": thread_id,
+                "takeFromRootMessageId": latest_id,
+                "takeToMessageId": "0",
+                "searchRequest": "",
+            })
+        else:
+            path = "/messages/conversations/getmessageforthreadlessconversation?" + urlencode({
+                "messageId": latest_id,
+            })
+        url = schildren.getChildURL(cname, path)
+        try:
+            response = surllib.skoleGetURL(url, asSoup=False, noCache=True, addTimeSuffix=True)
+            payload = json.loads(response)
+        except Exception as error:
+            config.clog(cname, "Kunne ikke hente/fortolke samtale %s: %s" % (thread_id, error), -1)
+            continue
+
+        entries = payload if thread_id else [payload]
+        if not isinstance(entries, list):
+            config.clog(cname, "Samtale returnerede ikke en liste", -1)
+            continue
+        for item in reversed(entries):
+            if not isinstance(item, dict) or item.get("Id") is None:
+                continue
+            mid = str(item["Id"])
+            if semail.hasSentMessage(tp=SECTION, mid=(thread_id, mid)):
+                continue
+            try:
+                message = msgFromJson(cname, item, thread_id)
+                if message is not None:
+                    messages.append(message)
+            except Exception as error:
+                config.clog(cname, "Kunne ikke fortolke besked %s: %s" % (mid, error), -1)
+    return messages
 
 
 def getMsgsForChild(cname):
-    '''Find all new messages for a single child'''
-    dtype = surllib.getBrowser().getState('dialogue')
-    if dtype == 'conversations':
-        # New more "gmail" like message view
-        url = schildren.getChildURL(cname, '/messages/conversations')
-        config.clog(cname, 'Kigger efter nye beskeder på %s' % url)
-        bs = surllib.skoleGetURL(url, asSoup=True, noCache=True)
-
-        return parseMessages(cname, bs)
-    elif dtype == 'inbox':
-        # Old message view
-        msgs = []
-        for tray in ['inbox', 'outbox']:
-            url = schildren.getChildURL(cname, '/messages/'+tray)
-            config.clog(cname, 'Kigger efter nye beskeder på %s' % url)
-            bs = surllib.skoleGetURL(url, asSoup=True, noCache=True)
-
-            msgs += parseTrayMessages(cname, bs)
-
-        return msgs
-    else:
-        config.clog(cname, 'Besked-indbakke-type %r ikke understøttet'
-                    % dtype, 0)
-        return []
+    dtype = surllib.getBrowser().getState("dialogue")
+    if dtype == "conversations":
+        url = schildren.getChildURL(cname, "/messages/conversations")
+        return parseMessages(cname, surllib.skoleGetURL(url, asSoup=True, noCache=True))
+    if dtype == "inbox":
+        messages = []
+        for tray in ("inbox", "outbox"):
+            url = schildren.getChildURL(cname, "/messages/" + tray)
+            messages.extend(parseTrayMessages(cname, surllib.skoleGetURL(url, asSoup=True, noCache=True)))
+        return messages
+    config.clog(cname, "Ukendt beskedvisning: %r" % dtype, -1)
+    return []
 
 
 @config.Section(SECTION)
 def skoleDialogue(cnames):
-    'Beskeder'
-    msgs = collections.OrderedDict()
+    """Beskeder."""
+    messages = collections.OrderedDict()
     for cname in cnames:
-        for msg in getMsgsForChild(cname):
-            if msg.hasBeenSent():
+        for message in getMsgsForChild(cname):
+            if message is None or message.hasBeenSent():
                 continue
-            mid = msg.getLongMessageID()
-            if mid in msgs:
-                msgs[mid].addChild(cname)
+            mid = message.getLongMessageID()
+            if mid in messages:
+                messages[mid].addChild(cname)
             else:
-                msgs[mid] = msg
+                messages[mid] = message
 
-    for mid, msg in list(msgs.items()):
-        cname = ','.join(msg.mp['children'])
-        config.clog(cname, 'Ny besked fundet: %s' % msg.mp['title'])
-        msg.maybeSend()
-        if msg.mp['data']['unread']:
-            for cn in msg.getChildren():
-                smid = msg.getMessageID().split('--')[-1]
-                markMessageAsRead(cn, smid)
+    for message in messages.values():
+        config.clog(", ".join(message.getChildren()), "Gemmer besked: %s" % message.mp.get("title", "Uden titel"), 2)
+        message.maybeSend()

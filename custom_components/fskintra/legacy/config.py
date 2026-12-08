@@ -60,6 +60,12 @@ CONFIG_OPTIONS = (
 
 
 def ensureDanish():
+    """
+    Home Assistant uses Python 3 and does not require
+    a system-wide Danish locale for the integration.
+    """
+    return
+    
     '''Ensure that we can do Danish letters on stderr, stdout by wrapping
     them using codecs.getwriter if necessary'''
 

@@ -20,9 +20,9 @@ from ..errors import FskintraAuthenticationError, FskintraConnectionError, Fskin
 
 
 def absurl(url):
-    '''Turn an URL into an absolute URL'''
     if url and url[0] != '/':
         return url
+
     return 'https://%s%s' % (config.options.hostname, url)
 
 
@@ -312,104 +312,341 @@ def skoleLogin():
 
 
 def url2cacheFileName(url, postData):
-    '''For a given URL, return the filename used for caching the result'''
-    assert(type(url) == str)
-    if postData:
+    """
+    Returnerer filstien til den cachefil, der hører til
+    en bestemt URL og eventuelle POST-data.
+    """
+
+    # Sørg for at URL altid er en streng
+    if isinstance(url, bytes):
+        url = url.decode("utf-8", errors="replace")
+
+    elif not isinstance(url, str):
+        url = str(url)
+
+    # Medtag POST-data i cacheidentifikationen
+    if postData is not None:
+
+        if isinstance(postData, bytes):
+            postData = postData.decode(
+                "utf-8",
+                errors="replace"
+            )
+
+        elif not isinstance(postData, str):
+            postData = str(postData)
+
         url += postData
+
+    # Parse URL
     up = urllib.parse.urlparse(url)
+
+    # Konverter URL-sti til lokal filsti
     p = urllib.request.url2pathname(up.path)
-    p = p.decode('utf-8', 'replace').replace('\ufffd', '_')
-    parts = [config.options.cachedir,
-             up.scheme,
-             up.netloc,
-             p[1:] + '.cache']
+
+    # Python 3 returnerer allerede str
+    p = p.replace("\ufffd", "_")
+
+    # Opbyg cachefilens sti
+    parts = [
+        config.options.cachedir,
+        up.scheme,
+        up.netloc,
+        p[1:] + ".cache"
+    ]
+
+    # Håndter query-parametre
     if up.query:
-        qq = ''
-        az = re.compile(r'[^0-9a-zA-Z]')
-        for (k, vs) in sorted(urllib.parse.parse_qs(up.query).items()):
-            xs = [az.sub(lambda x: hex(ord(x.group(0))), x) for x in [k] + vs]
-            qq += '_' + '-'.join(xs)
+
+        qq = ""
+
+        az = re.compile(r"[^0-9a-zA-Z]")
+
+        query_parameters = urllib.parse.parse_qs(
+            up.query
+        )
+
+        for key, values in sorted(query_parameters.items()):
+
+            encoded_values = []
+
+            for value in [key] + values:
+
+                encoded_value = az.sub(
+                    lambda match: hex(
+                        ord(match.group(0))
+                    ),
+                    value
+                )
+
+                encoded_values.append(encoded_value)
+
+            qq += "_" + "-".join(encoded_values)
+
+        # Undgå meget lange filnavne
         if len(qq) > 32:
-            # Some queries are too long - this may fail when writing to disk
-            qq = '_' + hashlib.md5(qq.encode('utf-8')).hexdigest()
+
+            qq = "_" + hashlib.md5(
+                qq.encode("utf-8")
+            ).hexdigest()
+
         parts[-1] += qq
 
-    cfn = os.path.join(*parts)
-    cfn = cfn.replace('\\', '/')
-    if type(cfn) == str and not os.path.supports_unicode_filenames:
-        cfn = cfn.encode('utf-8')
-    return cfn
+    # Sammensæt filstien
+    cache_filename = os.path.join(*parts)
+
+    cache_filename = cache_filename.replace(
+        "\\",
+        "/"
+    )
+
+    return cache_filename
 
 
-def skoleGetURL(url, asSoup=False, noCache=False, postData=None,
-                addTimeSuffix=False):
-    '''Returns data from url as raw string or as a beautiful soup'''
+def skoleGetURL(url, asSoup=False, noCache=False, postData=None, addTimeSuffix=False):
+    """
+    Henter data fra ForældreIntra.
 
-    # Sometimes the URL is actually an empty string
+    Returnerer enten:
+    - bytes med sidens indhold
+    - BeautifulSoup med sidens indhold
+
+    Understøtter caching og POST-requests.
+    """
+
+    # --------------------------------------------------
+    # 1. Håndter tom URL
+    # --------------------------------------------------
+
     if not url:
-        data = ''
-        if asSoup:
-            data = sbs4.beautify(data)
-            data.cachedate = datetime.date.today()
-            return data
-        else:
-            return data
+        data = b""
 
-    if type(url) == str:
-        url, uurl = url.encode('utf-8'), url
-    else:
-        uurl = url.decode('utf-8')
-    if url.startswith('/'):
+        if asSoup:
+            soup = sbs4.beautify(data)
+            soup.cachedate = datetime.date.today()
+            soup.cacheage = 0
+
+            return soup
+
+        return data
+
+    # --------------------------------------------------
+    # 2. Normaliser URL til str
+    # --------------------------------------------------
+
+    if isinstance(url, bytes):
+        url = url.decode("utf-8")
+
+    elif not isinstance(url, str):
+        url = str(url)
+
+    # --------------------------------------------------
+    # 3. Konverter relativ URL til absolut URL
+    # --------------------------------------------------
+
+    if url.startswith("/"):
         url = absurl(url)
 
-    if type(postData) == dict:
-        pd = {}
-        for (k, v) in list(postData.items()):
-            pd[unienc(k)] = unienc(v)
-        postData = urllib.parse.urlencode(pd)
-    else:
-        postData = unienc(postData)
+    # absurl() skal returnere en almindelig streng
+    if isinstance(url, bytes):
+        url = url.decode("utf-8")
+
+    uurl = url
+
+    # --------------------------------------------------
+    # 4. Håndter POST-data
+    # --------------------------------------------------
+
+    if isinstance(postData, dict):
+        encoded_data = {}
+
+        for key, value in postData.items():
+
+            if isinstance(key, bytes):
+                key = key.decode("utf-8")
+
+            if isinstance(value, bytes):
+                value = value.decode("utf-8")
+
+            encoded_data[str(key)] = str(value)
+
+        postData = urllib.parse.urlencode(encoded_data)
+
+    elif isinstance(postData, bytes):
+        postData = postData.decode("utf-8")
+
+    # Behold None som None
+    # Det er vigtigt for GET-requests.
+
+    # --------------------------------------------------
+    # 5. Find cachefil
+    # --------------------------------------------------
 
     lfn = url2cacheFileName(url, postData)
 
-    if type(noCache) in [int, float] and os.path.isfile(lfn):
-        # noCache is a "max-age" in days of the file
-        age = (time.time() - os.path.getmtime(lfn))/(24. * 3600)
+    # --------------------------------------------------
+    # 6. Kontrollér cachealder
+    # --------------------------------------------------
+
+    if (
+        isinstance(noCache, (int, float))
+        and not isinstance(noCache, bool)
+        and os.path.isfile(lfn)
+    ):
+
+        age = (
+            time.time() - os.path.getmtime(lfn)
+        ) / (24.0 * 3600)
+
         if age > noCache:
-            config.log('skoleGetURL: Bruger ikke gammel cache for %s'
-                       % uurl, 2)
+
+            config.log(
+                "skoleGetURL: Cache er for gammel for %s"
+                % uurl,
+                2
+            )
+
             noCache = True
+
         else:
             noCache = False
 
-    if os.path.isfile(lfn) and not noCache and not config.options.skipcache:
-        config.log('skoleGetURL: Henter fra cache %s' % uurl, 2)
-        config.log('skoleGetURL: %r' % lfn, 2)
-        data = open(lfn, 'rb').read()
+    # --------------------------------------------------
+    # 7. Forsøg at hente fra cache
+    # --------------------------------------------------
+
+    use_cache = (
+        os.path.isfile(lfn)
+        and not noCache
+        and not config.options.skipcache
+    )
+
+    if use_cache:
+
+        config.log(
+            "skoleGetURL: Henter fra cache %s"
+            % uurl,
+            2
+        )
+
+        config.log(
+            "skoleGetURL: %r"
+            % lfn,
+            2
+        )
+
+        with open(lfn, "rb") as cache_file:
+            data = cache_file.read()
+
+        cache_timestamp = os.path.getmtime(lfn)
+
+    # --------------------------------------------------
+    # 8. Hent siden fra ForældreIntra
+    # --------------------------------------------------
+
     else:
+
+        request_url = url
+
         if addTimeSuffix:
-            if '?' in url:
-                url += '&_=' + str(int(time.time()*1000))
+
+            timestamp = str(
+                int(time.time() * 1000)
+            )
+
+            if "?" in request_url:
+                request_url += "&_=" + timestamp
+
             else:
-                url += '?_=' + str(int(time.time()*1000))
-        qurl = urllib.parse.quote(url, safe=':/?=&%')
-        config.log('skoleGetURL: Prøver at hente %s' % qurl, 2)
+                request_url += "?_=" + timestamp
+
+        # Encode URL korrekt
+        qurl = urllib.parse.quote(
+            request_url,
+            safe=":/?=&%"
+        )
+
+        config.log(
+            "skoleGetURL: Prøver at hente %s"
+            % qurl,
+            2
+        )
+
+        # Sørg for at vi er logget ind
         skoleLogin()
-        br = getBrowser()
-        resp = br.open(qurl, postData)
-        data = resp.read()
-        # write to cache
-        ldn = os.path.dirname(lfn)
-        if not os.path.isdir(ldn):
-            os.makedirs(ldn)
-        open(lfn, 'wb').write(data)
-        config.log('skoleGetURL: Gemmer siden i filen %r' % lfn, 2)
+
+        browser = getBrowser()
+
+        # --------------------------------------------------
+        # 9. Konverter POST-data til bytes
+        # --------------------------------------------------
+
+        request_data = None
+
+        if postData is not None:
+
+            if isinstance(postData, str):
+                request_data = postData.encode("utf-8")
+
+            elif isinstance(postData, bytes):
+                request_data = postData
+
+        # --------------------------------------------------
+        # 10. Udfør HTTP-request
+        # --------------------------------------------------
+
+        response = browser.open(
+            qurl,
+            request_data
+        )
+
+        data = response.read()
+
+        # --------------------------------------------------
+        # 11. Gem resultat i cache
+        # --------------------------------------------------
+
+        cache_directory = os.path.dirname(lfn)
+
+        if cache_directory:
+            os.makedirs(
+                cache_directory,
+                exist_ok=True
+            )
+
+        with open(lfn, "wb") as cache_file:
+            cache_file.write(data)
+
+        cache_timestamp = os.path.getmtime(lfn)
+
+        config.log(
+            "skoleGetURL: Gemmer siden i filen %r"
+            % lfn,
+            2
+        )
+
+    # --------------------------------------------------
+    # 12. Returnér BeautifulSoup hvis ønsket
+    # --------------------------------------------------
 
     if asSoup:
-        data = sbs4.beautify(data)
-        data.url = url
-        data.cachedate = datetime.date.fromtimestamp(os.path.getmtime(lfn))
-        data.cacheage = (time.time() - os.path.getmtime(lfn))/(24 * 3600.)
-        return data
-    else:
-        return data
+
+        soup = sbs4.beautify(data)
+
+        soup.url = url
+
+        soup.cachedate = datetime.date.fromtimestamp(
+            cache_timestamp
+        )
+
+        soup.cacheage = (
+            time.time() - cache_timestamp
+        ) / (24.0 * 3600)
+
+        return soup
+
+    # --------------------------------------------------
+    # 13. Returnér rå data
+    # --------------------------------------------------
+
+    return data

@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 
 import glob
-import imghdr
 import json
 import hashlib
 import mimetypes
@@ -25,9 +24,30 @@ from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.mime.image import MIMEImage
+from email.charset import add_charset, QP
 # Set quoted-printable as default (instead of base64)
-email.Charset.add_charset('utf-8', email.Charset.QP, email.Charset.QP, 'utf-8')
+add_charset('utf-8', QP, QP, 'utf-8')
 
+def detect_image_type(data):
+    if not isinstance(data, bytes):
+        return None
+
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
+
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "webp"
+
+    if data.startswith(b"BM"):
+        return "bmp"
+
+    return None
 
 def headerEncodeField(f, maxlinelen=40):
     '''Encode text suitable as a quoted-printable header'''
@@ -322,7 +342,7 @@ msg--625922d86ffef60cfef5efc7822a7cff--123456'''
                     # could not fetch URL for some reason - ignore
                     continue
                 # is this actually an image?
-                if not imghdr.what('', data):
+                if not detect_image_type(data):
                     continue  # ignore
                 cid = 'image%d-%f@%s' % (len(iimgs) + 1, time.time(), hostname)
                 iimgs[url] = (cid, data)

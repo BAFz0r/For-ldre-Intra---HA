@@ -14,7 +14,12 @@ class FskintraCoordinator(DataUpdateCoordinator[dict]):
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, store: MessageStore) -> None:
         self.entry = entry
         self.store = store
-        self.client = FskintraClient(entry.data["hostname"], entry.data["username"], entry.data["password"], entry.data[CONF_LOGIN_TYPE])
+        self.client = FskintraClient(
+            entry.data["host"],
+            entry.data["username"],
+            entry.data["password"],
+            entry.data[CONF_LOGIN_TYPE]
+        )
         interval = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
         super().__init__(hass, _LOGGER, name=DOMAIN, update_interval=timedelta(minutes=interval))
 

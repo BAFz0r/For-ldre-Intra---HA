@@ -1,17 +1,16 @@
-"""Python 3 adapter around the original fskintra parsers."""
+"""Python 3 adapter for the original fskintra parsers."""
 from __future__ import annotations
 
 from argparse import Namespace
 from copy import deepcopy
-from pathlib import Path
 import logging
 import tempfile
 from typing import Any
 
-_LOGGER = logging.getLogger(__name__)
-
-
 from .errors import FskintraAuthenticationError, FskintraError
+from .storage import extract_message_text
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class FskintraClient:
@@ -24,8 +23,7 @@ class FskintraClient:
         self._cache_dir = tempfile.mkdtemp(prefix="fskintra-")
 
     def _configure_legacy(self) -> None:
-        from .legacy import config, schildren, surllib
-
+        from .legacy import config
         config.options = Namespace(
             hostname=self.hostname,
             username=self.username,
@@ -37,7 +35,7 @@ class FskintraClient:
             catchup=True,
             fullupdate=True,
             verbosity=0,
-            sections={"frp", "ctc", "msg", "doc", "hwk", "pht", "sgn", "pln"},
+            sections={"frp", "msg", "doc", "hwk", "pht", "pln"},
             email="",
             senderemail="",
             smtphostname="",
@@ -45,27 +43,33 @@ class FskintraClient:
             smtpusername="",
             smtppassword="",
         )
-        # Preserve browser cookies and the child map between coordinator polls.
-        # They are reset only when a new client instance is created.
 
     def _patch_message_sink(self, collected: list[dict[str, Any]]) -> None:
         from .legacy import semail
 
-        known_ids = {item.get("id") for item in self._known_messages}
-        known_hashes = {(item.get("type"), item.get("md5")) for item in self._known_messages}
+        known_ids = {str(item["id"]) for item in self._known_messages if item.get("id") is not None}
+        known_hashes = {
+            (item.get("type"), item["md5"])
+            for item in self._known_messages
+            if item.get("md5")
+        }
+
+        def normalize_id(value: Any) -> str:
+            if isinstance(value, (list, tuple)):
+                return "--".join(str(part) for part in value)
+            return "" if value is None else str(value)
 
         def has_sent_message(date: str = "", tp: str = "", md5: str = "", mid: Any = "") -> list[str]:
             if not any((date, md5, mid)):
                 return []
-            if isinstance(mid, (list, tuple)):
-                mid = "--".join(str(value) for value in mid)
-            matches = []
+            normalized_mid = normalize_id(mid)
+            matches: list[str] = []
             for item in self._known_messages:
                 if tp and item.get("type") != tp:
                     continue
                 if md5 and item.get("md5") != md5:
                     continue
-                if mid and str(item.get("source_id", "")) != str(mid):
+                if normalized_mid and normalize_id(item.get("source_id")) != normalized_mid:
                     continue
                 if date and item.get("date") != date:
                     continue
@@ -74,23 +78,28 @@ class FskintraClient:
 
         def maybe_store(message: Any) -> bool:
             message.prepareMessage()
-            message_id = message.getMessageID()
-            if message_id in known_ids or (message.mp.get("type"), message.mp.get("md5")) in known_hashes:
+            message_id = normalize_id(message.getMessageID())
+            message_type = message.mp.get("type")
+            message_hash = message.mp.get("md5")
+            if message_id in known_ids:
                 return False
+            if message_hash and (message_type, message_hash) in known_hashes:
+                return False
+
             data = deepcopy(message.mp)
             data["id"] = message_id
-            data["source_id"] = data.get("mid", "")
+            data["source_id"] = normalize_id(data.get("mid"))
             data["attachments"] = data.pop("attatchments", [])
             data.pop("date_ts", None)
+            data["text"] = extract_message_text(data.get("html"))
+            # Keep the original sender supplied by the legacy scraper.
             collected.append(data)
             known_ids.add(message_id)
-            known_hashes.add((data.get("type"), data.get("md5")))
+            if message_hash:
+                known_hashes.add((message_type, message_hash))
             return True
 
-        semail.hasSentMessage = has_sent_message
         def has_been_sent(message: Any) -> bool:
-            # The legacy code sometimes checks before prepareMessage(), so ensure
-            # the content hash exists before consulting persistent storage.
             message.prepareMessage()
             return bool(has_sent_message(
                 tp=message.mp.get("type", ""),
@@ -98,6 +107,7 @@ class FskintraClient:
                 mid=message.mp.get("mid", "") or "",
             ))
 
+        semail.hasSentMessage = has_sent_message
         semail.Message.hasBeenSent = has_been_sent
         semail.Message.maybeSend = maybe_store
         semail.Message.send = maybe_store
@@ -112,6 +122,8 @@ class FskintraClient:
                 raise FskintraAuthenticationError("Login returnerede ingen data")
         except SystemExit as error:
             raise FskintraAuthenticationError("Login blev afvist") from error
+        except FskintraAuthenticationError:
+            raise
         except Exception as error:
             raise FskintraError(str(error)) from error
 
@@ -120,11 +132,10 @@ class FskintraClient:
         self._configure_legacy()
         collected: list[dict[str, Any]] = []
         self._patch_message_sink(collected)
-
         try:
             from .legacy import (
-                pgConfirm, pgContacts, pgDialogue, pgDocuments, pgFrontpage,
-                pgHomework, pgPhotos, pgSignup, pgWeekplans, schildren,
+                pgDialogue, pgDocuments, pgFrontpage,
+                pgHomework, pgPhotos, pgWeekplans, schildren,
             )
             children = schildren.getChildren()
         except SystemExit as error:
@@ -133,25 +144,22 @@ class FskintraClient:
             raise FskintraError(str(error)) from error
 
         sections = [
-            ("frp", pgFrontpage.skoleFrontpage, True),
-            ("ctc", pgContacts.skoleContacts, False),
-            ("msg", pgDialogue.skoleDialogue, True),
-            ("doc", pgDocuments.skoleDocuments, False),
-            ("hwk", pgHomework.skoleHomework, False),
-            ("pht", pgPhotos.skolePhotos, False),
-            ("sgn", pgSignup.skoleSignup, False),
-            ("pln", pgWeekplans.skoleWeekplans, False),
+            ("frp", pgFrontpage.skoleFrontpage),
+            ("msg", pgDialogue.skoleDialogue),
+            ("doc", pgDocuments.skoleDocuments),
+            ("hwk", pgHomework.skoleHomework),
+            ("pht", pgPhotos.skolePhotos),
+            ("pln", pgWeekplans.skoleWeekplans),
         ]
         errors: dict[str, str] = {}
-        for section, function, all_children_at_once in sections:
+        for section, function in sections:
             try:
-                if all_children_at_once:
-                    function(children)
-                else:
-                    for child in children:
-                        function(child)
+                function.run(children)
             except Exception as error:
                 _LOGGER.exception("Kunne ikke hente sektion %s", section)
                 errors[section] = str(error)
-
+        _LOGGER.debug(
+            "ForældreIntra scraping afsluttet. Børn: %d, nye beskeder: %d, fejl: %d",
+            len(children), len(collected), len(errors),
+        )
         return {"children": children, "new_messages": collected, "errors": errors}
